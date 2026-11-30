@@ -3559,7 +3559,7 @@ func getAppLogoImage() -> NSImage {
     @objc func contactDeveloper() {
         let subject = "ClipLocal feedback"
         let encoded = subject.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? subject
-        if let url = URL(string: "mailto:arunthomas04042001@gmail.com?subject=\(encoded)") {
+        if let url = URL(string: "mailto:arunthomashyd@gmail.com?subject=\(encoded)") {
             NSWorkspace.shared.open(url)
         }
     }
