@@ -82,8 +82,15 @@ if [ "$_NEED_BRIDGING_FIX" = true ]; then
     done
 
     if [ -n "$_XCODE_DEV" ]; then
-        printf '  %bUsing Xcode toolchain at %s%b\n' "$GREY" "$_XCODE_DEV" "$NC"
-        export DEVELOPER_DIR="$_XCODE_DEV"
+        # Check if Xcode license has been accepted before using DEVELOPER_DIR
+        if DEVELOPER_DIR="$_XCODE_DEV" xcrun swiftc --version </dev/null 2>&1 | grep -qiE "agree.*license|license.*agree|not agreed"; then
+            warn "Xcode is installed at $_XCODE_DEV but its license agreement has not been accepted."
+            printf '%b\n' "  ${GREY}Run 'sudo xcodebuild -license accept' in Terminal to enable Xcode, or continuing with Command Line Tools.${NC}"
+            _XCODE_DEV=""
+        else
+            printf '  %bUsing Xcode toolchain at %s%b\n' "$GREY" "$_XCODE_DEV" "$NC"
+            export DEVELOPER_DIR="$_XCODE_DEV"
+        fi
     else
         # Strategy 2: No Xcode — surgically remove ONLY the duplicate SwiftBridging
         #             block from module.modulemap. We do NOT rename the whole file
@@ -282,12 +289,18 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 APP_VERSION=""
 if [ -f version.json ]; then
-    APP_VERSION=$(python3 -c "import json; print(json.load(open('version.json'))['version'])" 2>/dev/null || true)
+    APP_VERSION=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' version.json 2>/dev/null | head -n1 | cut -d'"' -f4)
+fi
+if [ -z "$APP_VERSION" ] && [ -f "$SCRIPT_DIR/version.json" ]; then
+    APP_VERSION=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$SCRIPT_DIR/version.json" 2>/dev/null | head -n1 | cut -d'"' -f4)
 fi
 if [ -z "$APP_VERSION" ]; then
-    APP_VERSION=$(grep -m1 'appVersion' main.swift 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+    APP_VERSION=$(curl -fsSL "${REPO_RAW}/version.json?v=$(date +%s)" 2>/dev/null | grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n1 | cut -d'"' -f4)
 fi
-if [ -z "$APP_VERSION" ]; then APP_VERSION="1.3.14"; fi
+if [ -z "$APP_VERSION" ]; then
+    APP_VERSION=$(grep -A 5 -m1 'appVersion' main.swift 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+fi
+if [ -z "$APP_VERSION" ]; then APP_VERSION="1.4.1"; fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -312,9 +325,9 @@ if ! xcrun swiftc -O ${SWIFT_SDK:+-sdk "$SWIFT_SDK"} -module-cache-path "$SWIFT_
     warn "Local compilation failed (likely due to Apple Command Line Tools bug)."
     printf '%b\n' "  ${GREY}Falling back to downloading pre-built release...${NC}"
     
-    ZIP_URL="https://github.com/arunofhyd/ClipLocal/releases/download/v${APP_VERSION}/ClipLocal.zip"
+    ZIP_URL="https://github.com/arunofhyd/ClipLocal/releases/latest/download/ClipLocal.zip"
     if ! curl -fsSL "$ZIP_URL" -o ClipLocal.zip; then
-        ZIP_URL="https://github.com/arunofhyd/ClipLocal/releases/latest/download/ClipLocal.zip"
+        ZIP_URL="https://github.com/arunofhyd/ClipLocal/releases/download/v${APP_VERSION}/ClipLocal.zip"
         curl -fsSL "$ZIP_URL" -o ClipLocal.zip || { fail "Download failed."; exit 1; }
     fi
     
@@ -338,7 +351,13 @@ fi
 # ---- Step 6: Install to /Applications -------------------------------------
 step "Installing ClipLocal to /Applications…"
 
-pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+pkill -9 -x "$APP_NAME" >/dev/null 2>&1 || true
+attempts=0
+while [ "$attempts" -lt 10 ] && pgrep -x "$APP_NAME" >/dev/null 2>&1; do
+    sleep 0.5
+    attempts=$((attempts + 1))
+done
+
 DEST="/Applications/$APP_NAME.app"
 INSTALLED=false
 
@@ -636,8 +655,14 @@ INSTEOF
 if xcrun swiftc -O ${SWIFT_SDK:+-sdk "$SWIFT_SDK"} -module-cache-path "$SWIFT_CACHE" -o Installer Installer.swift -framework Cocoa > /dev/null 2>&1; then
     ./Installer "$BUILD_DIR/$APP"
 else
-    osascript -e "do shell script \"rm -rf '$DEST'; cp -R '$BUILD_DIR/$APP' '/Applications/'\" with administrator privileges" >/dev/null 2>&1 || true
-    xattr -dr com.apple.quarantine "$DEST" >/dev/null 2>&1 || true
-    open "$DEST"
+    if osascript -e "do shell script \"rm -rf '$DEST'; cp -R '$BUILD_DIR/$APP' '/Applications/'\" with administrator privileges"; then
+        xattr -dr com.apple.quarantine "$DEST" >/dev/null 2>&1 || true
+        INSTALLED_VER=$(defaults read "$DEST/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || echo "$APP_VERSION")
+        ok "ClipLocal ($INSTALLED_VER) installed to /Applications."
+        open "$DEST"
+    else
+        fail "Installation failed. Administrator privileges are required to copy into /Applications."
+        exit 1
+    fi
 fi
 printf "\n"
